@@ -32,6 +32,20 @@ button{font:inherit}
 .brand small{display:block;opacity:.75;font-size:12px}
 .status{font-size:12px;opacity:.85;padding:0 6px;white-space:nowrap}
 .status.err{color:#ffb4ab;opacity:1}
+.cloud-btn{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3)}
+.cloud-btn:hover{border-color:#fff}
+.cloud-btn[data-st=synced]{background:rgba(46,160,90,.25);border-color:rgba(120,220,150,.6)}
+.cloud-btn[data-st=offline],.cloud-btn[data-st=noaccess]{background:rgba(201,165,76,.25);border-color:var(--gold,#c9a54c)}
+.cloud-btn[data-st=off]{background:#fff;color:var(--navy)}
+.acl-sec{margin-bottom:14px}
+.acl-sec h4{margin:0 0 2px;font-size:15px}
+.acl-sec p{margin:0 0 8px;font-size:13px}
+.acl-list{list-style:none;margin:0 0 8px;padding:0;max-height:180px;overflow:auto;border:1px solid var(--gray-200);border-radius:8px}
+.acl-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--gray-200);font-size:13.5px;word-break:break-all}
+.acl-list li:last-child{border-bottom:0}
+.acl-add{display:flex;gap:8px}
+.acl-add .inp{flex:1}
+.acl-note{font-size:12px}
 .btn{font-weight:500;border:1px solid var(--gray-200);background:#fff;color:var(--ink);padding:8px 14px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13.5px;line-height:1.2}
 .btn:hover{border-color:var(--gray-400)}
 .btn.primary{background:var(--navy);color:#fff;border-color:var(--navy)}
@@ -295,6 +309,13 @@ body.capture-mode{background:#e9edf3}
 .cap-row{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .cap-row strong{font-size:17px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cap-back{background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:10px;padding:9px 12px;font-size:14px;font-weight:600;cursor:pointer}
+.cap-cloud{display:block;width:100%;margin:0 0 10px;background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:10px;padding:8px 12px;font-size:13.5px;font-weight:600;text-align:left;cursor:pointer}
+.cap-cloud[data-st=synced]{background:rgba(46,160,90,.35)}
+.cap-cloud[data-st=offline],.cap-cloud[data-st=noaccess]{background:rgba(201,165,76,.4)}
+.cap-login{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#fff7e0;border-bottom:1px solid #ecd9a0;font-size:13.5px}
+.cap-login span{flex:1}
+.cs-wait{padding:60px 16px;text-align:center;color:var(--gray-600)}
+body.role-padrino .cap-back{display:none}
 .cap-prog{font-size:13px;font-weight:600;white-space:nowrap;background:rgba(255,255,255,.14);padding:5px 10px;border-radius:99px}
 .cap-search{font-size:17px;padding:13px 14px;border-radius:12px;border:0;width:100%}
 .cap-chips{display:flex;gap:8px;overflow-x:auto;margin:10px -12px 0;padding:0 12px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -377,6 +398,7 @@ body.capture-mode{background:#e9edf3}
           <div><strong>Editor Anuario Mechón 2027</strong><small>Ingeniería Civil Industrial · UNAB Viña del Mar</small></div>
         </div>
         <span class="status" id="status">Cargando…</span>
+        <button class="btn cloud-btn" id="cloudBtn" title="Sincroniza el anuario entre computadores y celulares">☁ Conectar con Google</button>
         <button class="btn" id="btnExport" title="Descarga un archivo .json con todo (textos y fotos)">⬇ Exportar respaldo (.json)</button>
         <button class="btn" id="btnImport" title="Carga un respaldo .json de otro computador">⬆ Importar respaldo (.json)</button>
         <button class="btn light" id="btnPreview">👁 Vista Previa del Anuario</button>
@@ -500,8 +522,26 @@ const idb = {
 };
 
 const IMG = new Map(); // id -> dataURL
-async function storeImage(dataURL) { const id = 'img_' + uid(); IMG.set(id, dataURL); await idb.put('images', id, dataURL); return id; }
-function dropImage(id) { if (!id) return; IMG.delete(id); idb.del('images', id).catch(() => {}); }
+// Cada foto se guarda como un documento en la nube: debe pesar menos de ~900 KB (límite de Firestore: 1 MB)
+async function fitDataURL(d, limit = 900000) {
+  if (d.length <= limit) return d;
+  const img = new Image(); img.src = d; await img.decode();
+  let w = img.naturalWidth, hh = img.naturalHeight;
+  for (let i = 0; i < 8 && d.length > limit; i++) {
+    w = Math.round(w * 0.85); hh = Math.round(hh * 0.85);
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, 0, 0, w, hh);
+    d = c.toDataURL('image/jpeg', 0.82);
+  }
+  return d;
+}
+async function storeImage(dataURL) {
+  dataURL = await fitDataURL(dataURL);
+  const id = 'img_' + uid(); IMG.set(id, dataURL); await idb.put('images', id, dataURL);
+  putImageCloud(id);
+  return id;
+}
+function dropImage(id) { if (!id) return; IMG.delete(id); idb.del('images', id).catch(() => {}); delImageCloud(id); }
 
 /* =========================================================
    Estado
@@ -602,9 +642,10 @@ try { UI.tab = localStorage.getItem('anuario.tab') || 'portada'; } catch (e) {}
 let saveTimer = null, dirty = false;
 function setStatus(kind) {
   const el = $('#status'); el.classList.toggle('err', kind === 'error');
+  el.style.display = CLOUD.on && kind !== 'error' ? 'none' : ''; // en modo nube manda el estado de sincronización
   el.textContent = kind === 'saving' ? 'Guardando…' : kind === 'error' ? '⚠ Error al guardar' : '✓ Guardado ' + new Date().toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
 }
-function save() { dirty = true; setStatus('saving'); clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 500); updateCounts(); }
+function save() { dirty = true; setStatus('saving'); clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 500); updateCounts(); schedulePush(); }
 async function flushSave() {
   clearTimeout(saveTimer); if (!dirty) return; dirty = false;
   try { await idb.put('kv', 'state', S); setStatus('saved'); }
@@ -913,6 +954,7 @@ function nudge(st, dir) {
   save(); renderStudentList();
 }
 async function removeStudent(st) {
+  if (CLOUD.on && CLOUD.role !== 'admin') return toast('Solo un administrador del CEE puede eliminar mechones.', 3500);
   const ok = await modal({ title: 'Eliminar mechón', body: `¿Eliminar a “${st.name || 'sin nombre'}”? También se borrará su foto.`, buttons: [{ label: 'Cancelar', value: false }, { label: 'Eliminar', value: true, cls: 'primary' }] });
   if (!ok) return;
   S.students = S.students.filter(s => s !== st); dropImage(st.photo); save(); renderStudentList();
@@ -1367,18 +1409,26 @@ async function importBackup(file) {
       ? [{ label: 'Cancelar', value: null }, { label: 'Combinar fotos', value: 'merge', cls: 'primary' }]
       : [{ label: 'Cancelar', value: null }, { label: 'Reemplazar todo', value: 'replace' }, { label: 'Combinar', value: 'merge', cls: 'primary' }] });
   if (!mode) return;
+  if (mode === 'replace' && CLOUD.on && CLOUD.role !== 'admin') return toast('En la nube, solo un administrador puede reemplazar todo. Usa “Combinar”.', 4500);
+  if (mode === 'replace' && CLOUD.on) {
+    const sure = await modal({ title: 'Reemplazar todo en la nube', body: 'Esto reemplaza el anuario para TODOS los dispositivos conectados (CEE y padrinos) por el contenido del respaldo. ¿Seguro?', buttons: [{ label: 'Cancelar', value: false }, { label: 'Sí, reemplazar', value: true, cls: 'primary' }] });
+    if (!sure) return;
+  }
   try {
+    let uploaded = [];
     if (mode === 'replace') {
       await idb.clear('images'); IMG.clear();
       const entries = Object.entries(images).filter(([k, v]) => typeof v === 'string' && v.startsWith('data:image'));
       await idb.putMany('images', entries); entries.forEach(([k, v]) => IMG.set(k, v));
-      S = inc;
+      S = inc; uploaded = entries.map(e => e[0]);
     } else {
       const need = mergeState(inc, images, { preferIncomingPhotos: partial });
       const entries = [...need].map(id => [id, images[id]]);
       await idb.putMany('images', entries); entries.forEach(([k, v]) => IMG.set(k, v));
+      uploaded = entries.map(e => e[0]);
     }
-    dirty = true; await flushSave();
+    if (CLOUD.on) { const refs = referencedImages(); uploaded.filter(id => refs.has(id)).forEach(putImageCloud); }
+    save(); await flushSave();
     UI.g = 'all'; UI.q = ''; renderTabs(); render();
     toast(mode === 'replace' ? 'Respaldo cargado.' : 'Respaldo combinado.');
   } catch (e) { console.error(e); toast('Error al importar el respaldo.'); }
@@ -1447,7 +1497,8 @@ document.body.append(listInput);
 
 const capGroups = () => CAP.g === 'all' ? S.groups : S.groups.filter(g => g.n === CAP.g);
 const capScope = () => { const gs = capGroups().map(g => g.n); return S.students.filter(s => gs.includes(s.group)); };
-const hasPhoto = s => !!(s.photo && IMG.has(s.photo));
+const hasPhoto = s => !!s.photo;
+const photoReady = s => !!(s.photo && IMG.has(s.photo));
 const fileNameFor = s => (s.name.trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ') || 'mechon') + '.jpg';
 function dataURLToBytes(d) { const b = atob(d.split(',')[1]); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 function downloadPhoto(dataURL, name) { download(new Blob([dataURLToBytes(dataURL)], { type: 'image/jpeg' }), name); }
@@ -1477,10 +1528,14 @@ function renderCapture() {
         h('button', { class: 'cap-back', onclick: exitCapture }, '← Editor'),
         h('strong', {}, '📷 Modo Captura'),
         h('span', { class: 'cap-prog', id: 'capProg' })),
+      h('button', { class: 'cap-cloud', id: 'capCloud', onclick: cloudClick }, '☁'),
       h('input', { class: 'inp cap-search', type: 'search', placeholder: '🔍 Buscar mechón por nombre…', value: CAP.q, autocomplete: 'off',
         oninput: e => { CAP.q = e.target.value; renderCapList(); } }),
       h('div', { class: 'cap-chips', id: 'capChips' })),
     h('div', { class: 'cap-progress' }, h('div', { id: 'capBar' })),
+    h('div', { class: 'cap-login', id: 'capLogin' },
+      h('span', {}, 'Inicia sesión con Google para que tus fotos lleguen directo al anuario del CEE.'),
+      h('button', { class: 'cbtn primary', onclick: cloudSignIn }, 'Iniciar sesión')),
     h('main', { class: 'cap-list', id: 'capList' }),
     h('footer', { class: 'cap-tools' },
       h('button', { class: 'cbtn primary block', onclick: addUnregistered }, '+ Agregar mechón no inscrito'),
@@ -1491,9 +1546,9 @@ function renderCapture() {
       h('div', { class: 'cap-2' },
         h('button', { class: 'cbtn', id: 'capZip', onclick: zipGroup }, '⬇ Descargar ZIP del grupo'),
         h('button', { class: 'cbtn', id: 'capJson', onclick: exportGroupBackup }, '⬇ Respaldo .json del grupo')),
-      h('p', { class: 'cap-note' }, 'Las fotos quedan guardadas en este teléfono aunque cierres la página. Al terminar, descarga el ZIP (para “Subir fotos en lote” en el computador del anuario) o el respaldo .json (para “Importar respaldo”).'))),
+      h('p', { class: 'cap-note', id: 'capNote' }, 'Las fotos quedan guardadas en este teléfono aunque cierres la página. Al terminar, descarga el ZIP (para “Subir fotos en lote” en el computador del anuario) o el respaldo .json (para “Importar respaldo”).'))),
     h('div', { class: 'cap-sheet', id: 'capSheet' }), camInput, galInput);
-  renderCapChips(); renderCapList();
+  renderCapChips(); renderCapList(); paintCloud();
 }
 
 function renderCapChips() {
@@ -1510,6 +1565,7 @@ function renderCapChips() {
 
 function renderCapList() {
   const list = $('#capList'); if (!list) return;
+  if (CLOUD.on) setTimeout(fetchMissingImages, 0);
   const scope = capScope(), done = scope.filter(hasPhoto).length;
   $('#capProg').textContent = `${done}/${scope.length} con foto`;
   $('#capBar').style.width = scope.length ? (done / scope.length * 100) + '%' : '0';
@@ -1521,7 +1577,7 @@ function renderCapList() {
   const row = st => {
     const ok = hasPhoto(st);
     return h('button', { class: 'cap-item ' + (ok ? 'done' : 'pending'), onclick: () => ok ? showPhoto(st) : shoot(st) },
-      h('div', { class: 'cap-thumb' }, ok ? h('img', { src: IMG.get(st.photo), alt: '', style: { objectPosition: `50% ${st.photoY ?? 50}%` } }) : (initials(st.name) || '?')),
+      h('div', { class: 'cap-thumb' }, ok ? (photoReady(st) ? h('img', { src: IMG.get(st.photo), alt: '', style: { objectPosition: `50% ${st.photoY ?? 50}%` } }) : '⏳') : (initials(st.name) || '?')),
       h('div', { class: 'cap-info' },
         h('div', { class: 'cap-name' }, st.name || 'Sin nombre'),
         h('div', { class: 'cap-sub' }, [CAP.g === 'all' ? `Grupo ${st.group}` : null, ok ? 'Toca para ver o repetir' : 'Toca para tomar la foto'].filter(Boolean).join(' · '))),
@@ -1587,11 +1643,12 @@ async function confirmShot(st) {
     h('button', { class: 'cbtn ghost block', onclick: closeSheet }, 'Volver a la lista'));
 }
 function showPhoto(st) {
+  const ready = photoReady(st);
   sheet(
     h('div', { class: 'cs-name' }, st.name, h('small', {}, gLabelOf(st) + ' · ✓ Foto lista')),
-    h('div', { class: 'cs-img' }, h('img', { src: IMG.get(st.photo), alt: '', style: { objectPosition: `50% ${st.photoY ?? 50}%` } })),
+    h('div', { class: 'cs-img' }, ready ? h('img', { src: IMG.get(st.photo), alt: '', style: { objectPosition: `50% ${st.photoY ?? 50}%` } }) : h('div', { class: 'cs-wait' }, '⏳ Descargando la foto desde la nube…')),
     h('div', { class: 'cs-actions' },
-      h('button', { class: 'cbtn ghost', onclick: () => downloadPhoto(IMG.get(st.photo), fileNameFor(st)) }, '⬇ Descargar'),
+      h('button', { class: 'cbtn ghost', disabled: !ready, onclick: () => photoReady(st) && downloadPhoto(IMG.get(st.photo), fileNameFor(st)) }, '⬇ Descargar'),
       h('button', { class: 'cbtn primary', onclick: () => shoot(st) }, '📷 Volver a tomar')),
     h('div', { class: 'cs-links' },
       h('button', { class: 'linkbtn', onclick: () => shoot(st, true) }, 'Elegir de la galería'),
@@ -1663,7 +1720,7 @@ async function zipGroup() {
   const files = [];
   for (const g of capGroups()) {
     const used = new Set();
-    for (const st of S.students.filter(s => s.group === g.n && hasPhoto(s))) {
+    for (const st of S.students.filter(s => s.group === g.n && photoReady(s))) {
       let name = fileNameFor(st), k = 2;
       while (used.has(name.toLowerCase())) name = fileNameFor(st).replace(/\.jpg$/, ` (${k++}).jpg`);
       used.add(name.toLowerCase());
@@ -1689,12 +1746,477 @@ async function exportGroupBackup() {
   st.groups = JSON.parse(JSON.stringify(S.groups));
   st.students = JSON.parse(JSON.stringify(sts));
   st.gallery = [];
-  const images = {}; sts.forEach(s => { if (hasPhoto(s)) images[s.photo] = IMG.get(s.photo); });
+  const images = {}; sts.forEach(s => { if (photoReady(s)) images[s.photo] = IMG.get(s.photo); });
   const label = CAP.g === 'all' ? 'Todos los grupos' : `Grupo ${CAP.g}`;
   const data = { app: 'anuario-mechon-2027', version: 1, partial: true, label, exportedAt: new Date().toISOString(), state: st, images };
   const d = new Date(), stamp = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `Captura ${label} ${stamp}.json`);
   toast(`Respaldo de ${label} descargado (${Object.keys(images).length} fotos).`, 3500);
+}
+
+/* =========================================================
+   Nube (Firebase): sincroniza el anuario entre computadores y celulares
+   - Este navegador sigue siendo una copia local (funciona sin internet).
+   - Al iniciar sesión con Google, cada cambio se sube a Firestore y llega
+     en tiempo real al resto de los dispositivos conectados.
+   - Quién puede entrar lo deciden las reglas de seguridad de Firestore
+     y la lista de acceso (meta/acl) que manejan los administradores.
+   ========================================================= */
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCF1_STRfszKrIIunNPfOK8Y7oM5Dm39AU',
+  authDomain: 'anuario-bf6d2.firebaseapp.com',
+  projectId: 'anuario-bf6d2',
+  storageBucket: 'anuario-bf6d2.firebasestorage.app',
+  messagingSenderId: '156360032459',
+  appId: '1:156360032459:web:9d3f37dba0743d82081b4e'
+};
+const FB_V = '10.14.1';
+const CLOUD = {
+  on: false, state: 'off', user: null, role: null, acl: null,
+  A: null, F: null, auth: null, db: null, unsubs: [],
+  last: { main: null, students: new Map() }, // lo último que se sabe que hay en la nube
+  pushT: null, inflight: 0, uploading: 0, fetching: new Set(), tried: new Map(),
+  pendingRender: false, connecting: false
+};
+const lc = s => String(s || '').trim().toLowerCase();
+const isObj = v => v && typeof v === 'object';
+// Comparación sin importar el orden de las claves
+const canon = v => JSON.stringify(v, (k, x) => isObj(x) && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, k2) => (o[k2] = x[k2], o), {}) : x);
+const jeq = (a, b) => canon(a) === canon(b);
+
+let fbP = null;
+function loadFirebase() {
+  return fbP ||= (async () => {
+    const base = `https://www.gstatic.com/firebasejs/${FB_V}/`;
+    const [app, A, F] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js')]);
+    const a = app.initializeApp(FIREBASE_CONFIG);
+    let db;
+    try { db = F.initializeFirestore(a, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }); }
+    catch (e) { db = F.getFirestore(a); }
+    Object.assign(CLOUD, { A, F, db, auth: A.getAuth(a) });
+    A.getRedirectResult(CLOUD.auth).catch(e => console.warn('redirect', e));
+    A.onAuthStateChanged(CLOUD.auth, onAuth);
+    return CLOUD;
+  })().catch(e => { fbP = null; throw e; });
+}
+
+/* ---- Partes del estado que se guardan en la nube ---- */
+const mainOf = st => ({ settings: st.settings, cover: st.cover, groups: st.groups, gallery: st.gallery, closing: st.closing });
+const stuOf = s => ({ name: s.name, group: s.group, phrase: s.phrase || '', photo: s.photo || null, photoY: s.photoY ?? 50 });
+// Mezcla de 3 vías: lo que cambió aquí se conserva, lo que cambió en otro dispositivo se aplica
+function merge3(base, local, remote) {
+  if (jeq(local, base)) return remote;
+  if (jeq(remote, base) || jeq(remote, local)) return local;
+  if (isObj(base) && isObj(local) && isObj(remote) && !Array.isArray(base) && !Array.isArray(local) && !Array.isArray(remote)) {
+    const out = {};
+    new Set([...Object.keys(local), ...Object.keys(remote)]).forEach(k => {
+      const v = merge3(base[k], local[k], remote[k]); if (v !== undefined) out[k] = v;
+    });
+    return out;
+  }
+  return local;
+}
+// Copia los valores sin reemplazar los objetos (los campos que se están editando siguen conectados)
+function assignInPlace(t, s) {
+  if (Array.isArray(t) && Array.isArray(s)) {
+    s.forEach((v, i) => { if (i < t.length && isObj(t[i]) && isObj(v) && !Array.isArray(v) && t[i].id === v.id) assignInPlace(t[i], v); else t[i] = v; });
+    t.length = s.length; return;
+  }
+  Object.keys(t).forEach(k => { if (!(k in s)) delete t[k]; });
+  Object.entries(s).forEach(([k, v]) => {
+    if (isObj(v) && isObj(t[k]) && Array.isArray(v) === Array.isArray(t[k])) assignInPlace(t[k], v); else t[k] = v;
+  });
+}
+
+/* ---- Iniciar / cerrar sesión ---- */
+async function cloudSignIn() {
+  let A;
+  try { await loadFirebase(); A = CLOUD.A; }
+  catch (e) { return toast('No se pudo conectar con Google. Revisa tu conexión a internet.', 4500); }
+  const p = new A.GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' });
+  try { await A.signInWithPopup(CLOUD.auth, p); }
+  catch (e) {
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported'].includes(e.code)) {
+      try { await A.signInWithRedirect(CLOUD.auth, p); } catch (e2) { toast('No se pudo iniciar sesión: ' + (e2.code || e2.message), 5000); }
+    } else if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) {
+      toast(e.code === 'auth/unauthorized-domain' ? 'Este sitio no está autorizado en Firebase (Authentication → Dominios autorizados).' : 'No se pudo iniciar sesión: ' + (e.code || e.message), 6000);
+    }
+  }
+}
+async function cloudSignOut() {
+  await pushNow().catch(() => {});
+  try { localStorage.removeItem('anuario.cloud.linked'); } catch (e) {}
+  cloudOff();
+  try { await CLOUD.A.signOut(CLOUD.auth); } catch (e) {}
+  toast('Sesión cerrada. Este dispositivo conserva una copia de lo que ya tenía.', 4000);
+}
+function cloudOff() {
+  CLOUD.unsubs.forEach(u => { try { u(); } catch (e) {} }); CLOUD.unsubs = [];
+  clearTimeout(CLOUD.pushT); CLOUD.pushT = null;
+  Object.assign(CLOUD, { on: false, user: null, role: null, acl: null });
+  CLOUD.last = { main: null, students: new Map() };
+  document.body.classList.remove('role-padrino');
+  paintCloud('off'); setStatus('saved');
+}
+async function onAuth(user) {
+  if (!user) { if (CLOUD.on || CLOUD.state !== 'off') cloudOff(); return; }
+  if (CLOUD.connecting || (CLOUD.on && CLOUD.user && CLOUD.user.uid === user.uid)) return;
+  CLOUD.connecting = true;
+  try { await cloudConnect(user); }
+  catch (e) {
+    console.error(e); paintCloud('offline');
+    if (!CLOUD.retryT) CLOUD.retryT = setTimeout(() => { CLOUD.retryT = null; if (CLOUD.auth.currentUser && !CLOUD.on) onAuth(CLOUD.auth.currentUser); }, 15000);
+  } finally { CLOUD.connecting = false; }
+}
+
+function localHasContent() {
+  const c = S.cover;
+  return S.students.length > 0 || !!c.panoramic || S.groups.some(g => g.photo || g.padrinos.some(p => p.trim()) || g.name.trim())
+    || S.gallery.some(sec => sec.photos.length) || S.closing.photos.length > 0;
+}
+
+async function cloudConnect(user) {
+  const { doc, getDoc, setDoc, getDocs, collection } = CLOUD.F, db = CLOUD.db;
+  CLOUD.user = user; paintCloud('connecting');
+  const email = lc(user.email);
+  // 1) ¿Qué rol tiene esta cuenta?
+  let role, acl;
+  try {
+    const snap = await getDoc(doc(db, 'meta', 'acl'));
+    if (snap.exists()) {
+      acl = snap.data();
+      role = (acl.admins || []).map(lc).includes(email) ? 'admin' : (acl.padrinos || []).map(lc).includes(email) ? 'padrino' : 'admin'; // si leyó la lista sin estar en ella, es el dueño
+    } else {
+      acl = { admins: [], padrinos: [] };
+      await setDoc(doc(db, 'meta', 'acl'), acl); role = 'admin'; // primera vez: el dueño crea la lista
+    }
+  } catch (e) {
+    if (e.code === 'permission-denied') { CLOUD.user = user; paintCloud('noaccess'); return noAccess(user); }
+    throw e;
+  }
+  CLOUD.role = role; CLOUD.acl = acl;
+  // 2) Lo que ya hay en la nube
+  const [mainSnap, stSnap] = await Promise.all([getDoc(doc(db, 'doc', 'main')), getDocs(collection(db, 'students'))]);
+  const cloudMain = mainSnap.exists() ? JSON.parse(mainSnap.data().json) : null;
+  const cloudStudents = stSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const cloudHas = !!cloudMain || cloudStudents.length > 0;
+  let linked = false; try { linked = localStorage.getItem('anuario.cloud.linked') === user.uid; } catch (e) {}
+
+  let mode = 'cloud';
+  if (!cloudHas) mode = 'upload';
+  else if (!linked && localHasContent()) {
+    mode = await modal({ title: 'Ya hay un anuario en la nube', body: h('div', {},
+        h('p', {}, `La nube tiene ${cloudStudents.length} mechones. Este dispositivo también tiene datos guardados (${S.students.length} mechones).`),
+        h('p', {}, h('b', {}, 'Combinar'), ' suma a la nube lo que solo está aquí (mechones y fotos que falten). ', h('b', {}, 'Usar solo la nube'), ' deja este dispositivo igual que la nube.')),
+      buttons: [{ label: 'Usar solo la nube', value: 'cloud' }, { label: 'Combinar', value: 'merge', cls: 'primary' }] }) || 'cloud';
+  }
+
+  const cloudState = migrate({ ...(cloudMain || {}), students: cloudStudents });
+  const cloudRefs = cloudHas ? referencedImages(cloudState) : new Set();
+  CLOUD.last.main = cloudMain ? mainOf(migrate(cloudMain)) : null;
+  CLOUD.last.students = new Map(cloudStudents.map(s => [s.id, { data: stuOf(s), order: s.order ?? 0 }]));
+  if (mode === 'cloud' || mode === 'merge') {
+    const local = S;
+    S = cloudState;
+    if (!cloudMain) ['settings', 'cover', 'groups', 'gallery', 'closing'].forEach(k => S[k] = local[k]); // la nube aún no tiene portada: conserva la de aquí
+    if (mode === 'merge') {
+      const images = {}; IMG.forEach((v, k) => images[k] = v);
+      mergeState(local, images, { preferIncomingPhotos: false });
+    }
+  }
+  if (role !== 'admin' && !cloudMain) CLOUD.last.main = JSON.parse(JSON.stringify(mainOf(S))); // los padrinos no suben la portada
+  CLOUD.on = true;
+  try { localStorage.setItem('anuario.cloud.linked', user.uid); } catch (e) {}
+  document.body.classList.toggle('role-padrino', role === 'padrino');
+  dirty = true; await flushSave();
+  // 3) Sube lo que falte (fichas y fotos)
+  await pushNow();
+  const toUpload = [...referencedImages()].filter(id => IMG.has(id) && !cloudRefs.has(id));
+  toUpload.forEach(putImageCloud);
+  if (mode === 'upload' && role === 'admin') toast(`Subiendo el anuario a la nube (${toUpload.length} foto(s))…`, 4000);
+  else toast(role === 'padrino' ? 'Conectado como padrino: tus fotos llegan directo al anuario.' : 'Conectado: el anuario se sincroniza en tiempo real.', 3500);
+  // 4) Escucha cambios de otros dispositivos
+  CLOUD.unsubs.push(CLOUD.F.onSnapshot(doc(db, 'doc', 'main'), onMainSnap, e => cloudListenError(e)));
+  CLOUD.unsubs.push(CLOUD.F.onSnapshot(collection(db, 'students'), onStudentsSnap, e => cloudListenError(e)));
+  if (role === 'padrino' && UI.tab !== 'captura') enterCapture();
+  refreshView(true); paintHeaderLogo(); paintCloud(); fetchMissingImages();
+}
+function cloudListenError(e) {
+  console.error(e);
+  if (e.code === 'permission-denied') { toast('Tu acceso a la nube fue retirado.', 5000); cloudOff(); }
+}
+function noAccess(user) {
+  CLOUD.on = false;
+  modal({ title: 'Esta cuenta no tiene acceso', body: h('div', {},
+      h('p', {}, `Iniciaste sesión como `, h('b', {}, user.email), '.'),
+      h('p', {}, 'Pídele a un administrador del CEE que agregue este correo en ☁ → Gestionar acceso, y luego toca Reintentar.'),
+      h('p', { class: 'muted' }, 'Mientras tanto puedes seguir trabajando: todo queda guardado en este dispositivo.')),
+    buttons: [{ label: 'Usar otra cuenta', value: 'out' }, { label: 'Seguir sin nube', value: null }, { label: 'Reintentar', value: 'retry', cls: 'primary' }] })
+    .then(v => {
+      if (v === 'retry') onAuth(user);
+      else if (v === 'out') CLOUD.A.signOut(CLOUD.auth).then(() => cloudSignIn());
+    });
+}
+
+/* ---- Subir cambios (se agrupan y se envían 0,7 s después del último cambio) ---- */
+function schedulePush() {
+  if (!CLOUD.on) return;
+  clearTimeout(CLOUD.pushT); CLOUD.pushT = setTimeout(() => pushNow().catch(e => console.error(e)), 700);
+  paintCloud();
+}
+function studentOrders() {
+  // Mantiene los números de orden de la nube si siguen siendo válidos; si no, numera de nuevo
+  const L = CLOUD.last.students, out = new Map(); let prev = -Infinity, ok = true;
+  S.students.forEach(s => { const l = L.get(s.id); if (l) { if (!(l.order > prev)) ok = false; prev = l.order; } });
+  if (!ok) { S.students.forEach((s, i) => out.set(s.id, i)); return out; }
+  const known = S.students.map(s => L.get(s.id)?.order);
+  for (let i = 0; i < S.students.length; i++) {
+    if (known[i] != null) { out.set(S.students[i].id, known[i]); continue; }
+    let j = i; while (j < S.students.length && known[j] == null) j++;
+    const lo = i > 0 ? known[i - 1] : (j < S.students.length ? known[j] - (j - i) - 1 : -1);
+    const hi = j < S.students.length ? known[j] : lo + (j - i) + 1;
+    for (let k = i; k < j; k++) { known[k] = lo + (hi - lo) * (k - i + 1) / (j - i + 1); out.set(S.students[k].id, known[k]); }
+    i = j - 1;
+  }
+  return out;
+}
+async function pushNow() {
+  clearTimeout(CLOUD.pushT); CLOUD.pushT = null;
+  if (!CLOUD.on) return;
+  const { doc, writeBatch } = CLOUD.F, db = CLOUD.db, L = CLOUD.last.students;
+  const ops = [], undo = [];
+  if (CLOUD.role === 'admin') {
+    const m = mainOf(S);
+    if (!jeq(m, CLOUD.last.main)) {
+      const json = JSON.stringify(m);
+      if (json.length < 900000) {
+        const prevMain = CLOUD.last.main; ops.push(b => b.set(doc(db, 'doc', 'main'), { json }));
+        CLOUD.last.main = JSON.parse(json); undo.push(() => CLOUD.last.main = prevMain);
+      } else toast('El texto del anuario es demasiado grande para la nube.', 5000);
+    }
+  }
+  const orders = studentOrders(), ids = new Set();
+  S.students.forEach(s => {
+    ids.add(s.id);
+    const data = stuOf(s), order = orders.get(s.id), l = L.get(s.id);
+    if (l && l.order === order && jeq(l.data, data)) return;
+    const w = { ...data, name: data.name.slice(0, 200), group: clampG(data.group) };
+    ops.push(b => b.set(doc(db, 'students', s.id), { ...w, order }));
+    L.set(s.id, { data: stuOf(w), order }); undo.push(() => l ? L.set(s.id, l) : L.delete(s.id));
+  });
+  if (CLOUD.role === 'admin') [...L.keys()].filter(id => !ids.has(id)).forEach(id => {
+    const l = L.get(id); ops.push(b => b.delete(doc(db, 'students', id)));
+    L.delete(id); undo.push(() => L.set(id, l));
+  });
+  if (!ops.length) { paintCloud(); return; }
+  const commits = [];
+  for (let i = 0; i < ops.length; i += 450) {
+    const b = writeBatch(db); ops.slice(i, i + 450).forEach(f => f(b)); commits.push(b.commit());
+  }
+  CLOUD.inflight++; paintCloud();
+  try { await Promise.all(commits); }
+  catch (e) {
+    console.error(e); undo.forEach(f => f());
+    toast(e.code === 'permission-denied' ? 'La nube rechazó el cambio (sin permiso).' : 'No se pudo sincronizar. Se reintentará.', 4500);
+    if (e.code !== 'permission-denied') setTimeout(schedulePush, 5000);
+  } finally { CLOUD.inflight--; paintCloud(); }
+}
+
+/* ---- Cambios que llegan de otros dispositivos ---- */
+function onMainSnap(snap) {
+  if (!snap.exists()) return;
+  let remote; try { remote = mainOf(migrate(JSON.parse(snap.data().json))); } catch (e) { return; }
+  const base = CLOUD.last.main, local = mainOf(S);
+  if (jeq(remote, base)) return;
+  const merged = merge3(base, local, remote);
+  CLOUD.last.main = remote;
+  if (!jeq(merged, local)) {
+    const m = JSON.parse(JSON.stringify(merged));
+    ['settings', 'cover', 'groups', 'gallery', 'closing'].forEach(k => { if (m[k] !== undefined) assignInPlace(S[k], m[k]); });
+    remoteApplied(); paintHeaderLogo();
+  }
+  if (!jeq(merged, remote)) schedulePush();
+}
+function onStudentsSnap(snap) {
+  const L = CLOUD.last.students; let changed = false, needPush = false;
+  snap.docChanges().forEach(ch => {
+    const id = ch.doc.id, prev = L.get(id), local = S.students.find(s => s.id === id);
+    if (ch.type === 'removed') {
+      L.delete(id);
+      if (local && (!prev || jeq(stuOf(local), prev.data))) { S.students = S.students.filter(s => s !== local); changed = true; }
+      else if (local) needPush = true;
+      return;
+    }
+    const d = ch.doc.data(), remote = stuOf(d), order = d.order ?? 0;
+    if (prev && prev.order === order && jeq(prev.data, remote)) return;
+    L.set(id, { data: remote, order });
+    if (!local) {
+      if (prev) return; // se borró aquí; el borrado se sube
+      S.students.push({ id, ...remote }); changed = true; return;
+    }
+    const merged = merge3(prev ? prev.data : stuOf(local), stuOf(local), remote);
+    if (!jeq(merged, stuOf(local))) { assignInPlace(local, { id, ...merged }); changed = true; }
+    if (!jeq(merged, remote)) needPush = true;
+    if (!prev || prev.order !== order) changed = true;
+  });
+  if (changed) {
+    if (!CLOUD.pushT) { // sin cambios propios pendientes: adopta el orden de la nube
+      const pos = new Map(S.students.map((s, i) => [s.id, i]));
+      const ord = s => L.get(s.id)?.order ?? (1e9 + pos.get(s.id));
+      S.students.sort((a, b) => ord(a) - ord(b) || pos.get(a.id) - pos.get(b.id));
+    }
+    remoteApplied();
+  }
+  if (needPush) schedulePush();
+}
+function remoteApplied() {
+  dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 500);
+  updateCounts(); refreshView(); fetchMissingImages();
+}
+
+/* ---- Volver a dibujar sin interrumpir a quien está escribiendo ---- */
+let refreshT = null;
+function refreshView(now) {
+  clearTimeout(refreshT);
+  refreshT = setTimeout(() => {
+    if (document.body.classList.contains('capture-mode')) { renderCapChips(); renderCapList(); return; }
+    if (document.body.classList.contains('preview-mode')) return;
+    const a = document.activeElement;
+    if (a && a.closest && a.closest('#app') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { CLOUD.pendingRender = true; return; }
+    if (document.querySelector('.modal-ov')) { CLOUD.pendingRender = true; return; }
+    CLOUD.pendingRender = false;
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+  }, now ? 0 : 350);
+}
+document.addEventListener('focusout', () => { if (CLOUD.pendingRender) setTimeout(() => { if (CLOUD.pendingRender) refreshView(); }, 200); });
+
+/* ---- Fotos: un documento por foto (cada una < 900 KB) ---- */
+function putImageCloud(id) {
+  if (!CLOUD.on || !IMG.has(id)) return;
+  const { doc, setDoc } = CLOUD.F;
+  CLOUD.uploading++; paintCloud();
+  setDoc(doc(CLOUD.db, 'images', id), { data: IMG.get(id) })
+    .catch(e => { console.error(e); toast('Una foto no se pudo subir a la nube' + (e.code === 'permission-denied' ? ' (sin permiso).' : '. Se reintentará al volver a conectar.'), 4500); })
+    .finally(() => { CLOUD.uploading--; paintCloud(); });
+}
+function delImageCloud(id) {
+  if (!CLOUD.on) return;
+  CLOUD.F.deleteDoc(CLOUD.F.doc(CLOUD.db, 'images', id)).catch(() => {});
+}
+function fetchMissingImages() {
+  if (!CLOUD.on) return;
+  const capture = document.body.classList.contains('capture-mode');
+  const ids = capture ? [...new Set(capScope().map(s => s.photo).concat(S.cover.logo))] : [...referencedImages()];
+  const now = Date.now();
+  const want = ids.filter(id => id && !IMG.has(id) && !CLOUD.fetching.has(id) && now - (CLOUD.tried.get(id) || 0) > 20000);
+  if (!want.length) return;
+  const { doc, getDocFromServer } = CLOUD.F; let got = 0, missing = 0;
+  const worker = async () => {
+    while (want.length) {
+      const id = want.shift(); CLOUD.fetching.add(id); CLOUD.tried.set(id, Date.now());
+      try {
+        const snap = await getDocFromServer(doc(CLOUD.db, 'images', id));
+        if (snap.exists() && snap.data().data) { IMG.set(id, snap.data().data); idb.put('images', id, snap.data().data).catch(() => {}); got++; }
+        else missing++;
+      } catch (e) { missing++; }
+      CLOUD.fetching.delete(id);
+      if (got && got % 6 === 0) refreshView();
+    }
+  };
+  paintCloud();
+  Promise.all([worker(), worker(), worker(), worker()]).then(() => {
+    if (got) { refreshView(); paintHeaderLogo(); }
+    paintCloud();
+    if (missing) setTimeout(fetchMissingImages, 21000); // fotos que aún se están subiendo desde otro dispositivo
+  });
+}
+
+/* ---- Estado visible ---- */
+function paintCloud(force) {
+  let st = force;
+  if (!st) {
+    if (!CLOUD.on) st = CLOUD.state === 'noaccess' ? 'noaccess' : CLOUD.state === 'connecting' ? 'connecting' : 'off';
+    else if (!navigator.onLine) st = 'offline';
+    else if (CLOUD.inflight || CLOUD.pushT || CLOUD.uploading || CLOUD.fetching.size) st = 'syncing';
+    else st = 'synced';
+  }
+  CLOUD.state = st;
+  const pend = CLOUD.uploading + (CLOUD.pushT || CLOUD.inflight ? 1 : 0);
+  const txt = {
+    off: '☁ Conectar con Google', connecting: '☁ Conectando…', noaccess: '☁ Sin acceso',
+    synced: '☁ Sincronizado ✓', syncing: CLOUD.uploading ? `☁ Subiendo ${CLOUD.uploading} foto(s)…` : CLOUD.fetching.size ? '☁ Descargando fotos…' : '☁ Sincronizando…',
+    offline: `☁ Sin conexión${pend ? ' · cambios guardados aquí' : ''}`
+  }[st];
+  ['#cloudBtn', '#capCloud'].forEach(sel => { const b = $(sel); if (b) { b.textContent = txt; b.dataset.st = st; } });
+  const lg = $('#capLogin'); if (lg) lg.style.display = CLOUD.on ? 'none' : '';
+  const note = $('#capNote');
+  if (note) note.textContent = CLOUD.on
+    ? 'Conectado a la nube: cada foto se sube sola al anuario del CEE. Si no hay señal, queda guardada en este teléfono y se sube al volver la conexión.'
+    : 'Las fotos quedan guardadas en este teléfono aunque cierres la página. Al terminar, descarga el ZIP (para “Subir fotos en lote” en el computador del anuario) o el respaldo .json (para “Importar respaldo”).';
+}
+window.addEventListener('online', () => { paintCloud(); if (CLOUD.on) { schedulePush(); fetchMissingImages(); } else if (CLOUD.auth && CLOUD.auth.currentUser) onAuth(CLOUD.auth.currentUser); });
+window.addEventListener('offline', () => paintCloud());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && CLOUD.pushT) pushNow().catch(() => {}); });
+
+function cloudClick() {
+  if (CLOUD.state === 'connecting') return;
+  if (!CLOUD.user || !CLOUD.auth || !CLOUD.auth.currentUser) return cloudSignIn();
+  if (!CLOUD.on) return noAccess(CLOUD.user);
+  cloudMenu();
+}
+function cloudMenu() {
+  const roleTxt = CLOUD.role === 'admin' ? 'Administrador (CEE): edita todo y gestiona el acceso' : 'Padrino: ve la lista, toma fotos y agrega mechones';
+  const btns = [{ label: 'Cerrar sesión', value: 'out', cls: 'danger' }];
+  if (CLOUD.role === 'admin') btns.push({ label: 'Gestionar acceso', value: 'acl' });
+  btns.push({ label: 'Listo', value: null, cls: 'primary' });
+  modal({ title: '☁ Sincronización en la nube', body: h('div', {},
+      h('p', {}, 'Cuenta: ', h('b', {}, CLOUD.user.email)),
+      h('p', {}, 'Rol: ', roleTxt),
+      h('p', { class: 'muted' }, `Estado: ${$('#cloudBtn').textContent.replace('☁ ', '')}. Los cambios se guardan también en este dispositivo, así que puedes trabajar sin internet.`)),
+    buttons: btns })
+    .then(v => { if (v === 'out') cloudSignOut(); else if (v === 'acl') accessPanel(); });
+}
+
+/* ---- Panel de acceso (solo administradores) ---- */
+async function accessPanel() {
+  const { doc, getDoc, setDoc } = CLOUD.F, ref = doc(CLOUD.db, 'meta', 'acl');
+  let acl;
+  try { const s = await getDoc(ref); acl = s.exists() ? s.data() : { admins: [], padrinos: [] }; }
+  catch (e) { return toast('No se pudo leer la lista de acceso.', 4000); }
+  acl = { admins: (acl.admins || []).map(lc), padrinos: (acl.padrinos || []).map(lc) };
+  const okMail = m => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m);
+  const box = h('div', { class: 'acl' });
+  const saveAcl = async () => {
+    try { await setDoc(ref, acl); CLOUD.acl = acl; toast('Lista de acceso actualizada.'); }
+    catch (e) { toast('No se pudo guardar: ' + (e.code || e.message), 4500); }
+  };
+  const section = (key, title, help) => {
+    const inp = h('input', { class: 'inp', type: 'email', placeholder: 'correo@gmail.com', autocomplete: 'off' });
+    const add = async () => {
+      const m = lc(inp.value);
+      if (!okMail(m)) { inp.focus(); return toast('Escribe un correo válido.'); }
+      const other = key === 'admins' ? 'padrinos' : 'admins';
+      acl[other] = acl[other].filter(x => x !== m);
+      if (!acl[key].includes(m)) acl[key].push(m);
+      await saveAcl(); paint();
+    };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+    return { key, title, help, inp, add };
+  };
+  const secs = [section('admins', 'Administradores (CEE)', 'Editan todo el anuario y gestionan esta lista.'),
+                section('padrinos', 'Padrinos', 'Ven la lista de mechones, toman fotos y agregan mechones no inscritos.')];
+  const paint = () => box.replaceChildren(...secs.map(sc => h('div', { class: 'acl-sec' },
+    h('h4', {}, sc.title, h('small', {}, ` · ${acl[sc.key].length}`)),
+    h('p', { class: 'muted' }, sc.help),
+    h('ul', { class: 'acl-list' }, acl[sc.key].length ? acl[sc.key].map(m => h('li', {}, h('span', {}, m),
+      h('button', { class: 'btn sm danger', onclick: async () => {
+        if (m === lc(CLOUD.user.email) && !confirm('Te vas a quitar a ti mismo. ¿Seguro?')) return;
+        acl[sc.key] = acl[sc.key].filter(x => x !== m); await saveAcl(); paint();
+      } }, 'Quitar'))) : h('li', { class: 'muted' }, 'Nadie todavía.')),
+    h('div', { class: 'acl-add' }, sc.inp, h('button', { class: 'btn primary', onclick: sc.add }, 'Agregar')))),
+    h('p', { class: 'muted acl-note' }, 'Cada persona entra con “Conectar con Google” usando exactamente ese correo. El administrador principal está definido en las reglas de seguridad y no aparece en esta lista.'));
+  paint();
+  await modal({ title: 'Gestionar acceso', body: box, buttons: [{ label: 'Cerrar', value: null, cls: 'primary' }] });
 }
 
 /* =========================================================
@@ -1740,6 +2262,8 @@ window.addEventListener('drop', e => e.preventDefault());
   renderTabs(); render(); paintHeaderLogo(); syncHeader();
   if (wantCapture) enterCapture(); // deja la dirección como #captura (sin la lista)
   if (shared) applySharedList(shared[1], shared[2]);
+  $('#cloudBtn').onclick = cloudClick; paintCloud();
+  if (navigator.onLine) loadFirebase().catch(e => console.warn('Firebase no disponible', e));
   window.addEventListener('hashchange', () => {
     const m = location.hash.match(/^#captura=(all|g[1-6])\.([A-Za-z0-9_-]+)/);
     if (!m) return;
