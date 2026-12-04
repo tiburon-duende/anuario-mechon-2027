@@ -227,6 +227,13 @@ body.preview-mode #preview{display:block}
 .cee-logo.round img{object-fit:cover}
 .cee-logo.on-cover{width:1.15in;height:1.15in;margin-bottom:16pt;box-shadow:0 0 0 2pt var(--gold),0 6pt 18pt rgba(0,0,0,.3)}
 .cee-logo.on-sign{width:.7in;height:.7in}
+.cover-logos{display:flex;align-items:center;gap:18pt;margin-bottom:16pt}
+.cover-logos .cee-logo.on-cover{margin-bottom:0}
+.cover-logos-sep{width:1pt;height:.85in;background:var(--gold);opacity:.8}
+.unab-logo{display:block;object-fit:contain}
+.unab-logo.on-cover{height:1.15in;width:auto;margin-bottom:16pt}
+.cover-logos .unab-logo.on-cover{margin-bottom:0}
+.unab-logo.on-back{position:absolute;bottom:.6in;left:50%;transform:translateX(-50%);height:.85in;width:auto;opacity:.9}
 .cee-logo.on-back{width:1.6in;height:1.6in;margin-bottom:24pt;box-shadow:0 0 0 2pt var(--gold)}
 .topbar .logo.has-img{background:none;overflow:hidden;border-radius:50%}
 .topbar .logo.has-img img{width:100%;height:100%;object-fit:cover}
@@ -599,7 +606,7 @@ function defaultState() {
       title: 'Anuario Mechón', generation: 'Generación 2027',
       subtitle: 'Ingeniería Civil Industrial · UNAB Campus Viña del Mar',
       panoramic: null, panoramicY: 50,
-      logo: null, logoSeeded: false, logoRound: true, logoColors: 'institucional', logoSeededId: null, logoVersion: 0,
+      logo: null, logoSeeded: false, logoRound: true, showUnab: true, logoColors: 'institucional', logoSeededId: null, logoVersion: 0,
       welcomeTitle: 'Bienvenidos a la Generación 2027', welcome: DEFAULT_WELCOME,
       welcomeSign: 'Centro de Estudiantes (CEE ICI)', welcomeSignSub: 'Ingeniería Civil Industrial · UNAB Viña del Mar',
       backText: 'Lo que empezó con una acreditación y un rally por el campus, recién comienza.'
@@ -774,6 +781,7 @@ function renderPortada(m) {
               h('option', { value: 'institucional', selected: c.logoColors !== 'original' }, 'Institucional: azul marino y dorado'),
               h('option', { value: 'original', selected: c.logoColors === 'original' }, 'Original: verde'))),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: c.logoRound, onchange: e => { c.logoRound = e.target.checked; save(); } }), 'Mostrar el logo recortado en círculo'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: c.showUnab !== false, onchange: e => { c.showUnab = e.target.checked; save(); } }), 'Mostrar el logo de la Universidad Andrés Bello en la portada y la contraportada'),
           h('small', { class: 'hint' }, 'Desmárcalo si subes un logo con fondo blanco o de forma no circular.')))),
     h('div', { class: 'card' },
       h('h2', {}, 'Mensaje de bienvenida del Centro de Estudiantes'), h('p', { class: 'sub' }, 'Separa los párrafos con una línea en blanco. Si el texto es muy largo, se reduce automáticamente para caber en una página.'),
@@ -1198,6 +1206,8 @@ function logoEl(cls) {
   const c = S.cover; if (!c.logo || !IMG.has(c.logo)) return null;
   return h('div', { class: 'cee-logo ' + cls + (c.logoRound ? ' round' : '') }, h('img', { src: IMG.get(c.logo), alt: 'Logo Centro de Estudiantes' }));
 }
+// Logo institucional UNAB (versión blanca para las páginas azules); es un archivo fijo junto a index.html
+const unabEl = cls => S.cover.showUnab === false ? null : h('img', { class: 'unab-logo ' + cls, src: 'logo-unab-blanco.png', alt: 'Universidad Andrés Bello' });
 function paintHeaderLogo() {
   const box = document.querySelector('.topbar .logo'); if (!box) return;
   const id = S.cover.logo;
@@ -1212,7 +1222,7 @@ function coverPage() {
     h('div', { class: 'cover-photo' }, imgEl(c.panoramic, c.panoramicY) || h('div', { class: 'cover-noimg' })),
     h('div', { class: 'cover-top' }, h('span', {}, 'UNAB · Viña del Mar'), h('span', {}, 'Ingeniería Civil Industrial')),
     h('div', { class: 'cover-band' },
-      logoEl('on-cover'),
+      (() => { const a = logoEl('on-cover'), b = unabEl('on-cover'); return a && b ? h('div', { class: 'cover-logos' }, a, h('span', { class: 'cover-logos-sep' }), b) : (a || b); })(),
       h('div', { class: 'cover-gen' }, c.generation),
       h('h1', {}, c.title || 'Anuario Mechón'),
       h('div', { class: 'cover-rule' }),
@@ -1282,7 +1292,8 @@ function backPage() {
     S.cover.backText ? h('p', {}, S.cover.backText) : null,
     h('div', { class: 'gen' }, S.cover.generation),
     h('div', { class: 'inst' }, 'Ingeniería Civil Industrial · Universidad Andrés Bello · Viña del Mar'),
-    h('div', { class: 'inst' }, S.cover.welcomeSign || 'Centro de Estudiantes (CEE ICI)'));
+    h('div', { class: 'inst' }, S.cover.welcomeSign || 'Centro de Estudiantes (CEE ICI)'),
+    unabEl('on-back'));
 }
 
 function planPages() {
