@@ -802,7 +802,8 @@ function renderMechones(m) {
         h('button', { class: 'btn', onclick: () => csvFile.click() }, '📄 Importar CSV (Nombre, Grupo, Frase)'),
         h('button', { class: 'btn', onclick: () => bulkFile.click() }, '🖼 Subir fotos en lote'),
         h('button', { class: 'btn', onclick: downloadTemplate }, 'Descargar plantilla CSV'),
-        h('button', { class: 'btn', onclick: sortAZ }, 'Ordenar A–Z'))),
+        h('button', { class: 'btn', onclick: sortAZ }, 'Ordenar A–Z'),
+        h('button', { class: 'btn primary', onclick: showPadrinoLinks }, '📲 Enlaces para padrinos'))),
     h('details', { class: 'card help' },
       h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '¿Cómo cargar los ~115 mechones rápido?'),
       h('ol', {},
@@ -978,6 +979,80 @@ async function importCSV(file) {
   save(); UI.q = ''; UI.g = 'all'; UI.noPhoto = false; renderFilters(); renderStudentList();
   toast(`CSV importado: ${added} nuevos, ${updated} actualizados.`, 4000);
 }
+/* ---------- Enlaces para padrinos (la lista viaja dentro del enlace) ---------- */
+const PUBLIC_URL = 'https://tiburon-duende.github.io/anuario-mechon-2027/';
+function appBaseURL() {
+  const local = !location.protocol.startsWith('http') || /^(localhost|127\.|\[::1\])/.test(location.hostname);
+  return local ? PUBLIC_URL : location.origin + location.pathname;
+}
+function encodeList(sts) {
+  const bytes = new TextEncoder().encode(sts.map(s => s.group + '\t' + s.name.trim()).join('\n'));
+  let bin = ''; bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decodeList(str) {
+  str = str.replace(/-/g, '+').replace(/_/g, '/'); while (str.length % 4) str += '=';
+  const u = Uint8Array.from(atob(str), c => c.charCodeAt(0));
+  return new TextDecoder().decode(u).split('\n').map(l => { const i = l.indexOf('\t'); return { group: clampG(l.slice(0, i)), name: l.slice(i + 1).trim().replace(/\s+/g, ' ') }; }).filter(x => x.name);
+}
+function padrinoLink(gn) {
+  const sts = gn === 'all' ? S.students : S.students.filter(s => s.group === gn);
+  return `${appBaseURL()}#captura=${gn === 'all' ? 'all' : 'g' + gn}.${encodeList(sts)}`;
+}
+async function copyText(text, input) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) { if (input) { input.focus(); input.select(); try { return document.execCommand('copy'); } catch (_) {} } return false; }
+}
+function showPadrinoLinks() {
+  if (!S.students.length) return toast('Primero agrega o importa los mechones.');
+  const row = (label, gn, count) => {
+    const link = padrinoLink(gn);
+    const inp = h('input', { class: 'inp', readonly: true, value: link, onclick: e => e.target.select(), style: { fontSize: '12px', padding: '7px 9px' } });
+    const msg = `Hola! Este es el enlace del Modo Captura para sacar los retratos del anuario (${label}). Ábrelo en tu celular y se carga la lista: ${link}`;
+    return h('div', { style: { marginBottom: '14px' } },
+      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '5px' } },
+        h('strong', { style: { color: 'var(--navy)' } }, label), h('span', { class: 'muted', style: { fontSize: '12px' } }, `${count} mechones · ${link.length} caracteres`)),
+      h('div', { style: { display: 'flex', gap: '6px' } }, inp,
+        h('button', { class: 'btn sm', onclick: async e => { const ok = await copyText(link, inp); e.target.textContent = ok ? '✓ Copiado' : 'Cópialo'; setTimeout(() => { e.target.textContent = 'Copiar'; }, 1800); } }, 'Copiar'),
+        h('a', { class: 'btn sm', href: 'https://wa.me/?text=' + encodeURIComponent(msg), target: '_blank', rel: 'noopener', style: { textDecoration: 'none' } }, 'WhatsApp')));
+  };
+  const groups = S.groups.map(g => [g, S.students.filter(s => s.group === g.n).length]).filter(([, c]) => c);
+  modal({ title: 'Enlaces para padrinos', body: h('div', {},
+      h('p', {}, 'Envía a cada padrino el enlace de su grupo. Al abrirlo en el celular se cargan los nombres de ese grupo en el Modo Captura (las fotos y frases no viajan en el enlace). Si después agregas mechones aquí, vuelve a enviar el enlace: se suman sin borrar las fotos ya tomadas.'),
+      groups.map(([g, c]) => row(groupLabel(g), g.n, c)),
+      row('Todos los grupos', 'all', S.students.length),
+      h('p', { style: { fontSize: '12.5px' } }, 'Alternativa: ', h('button', { class: 'btn sm', onclick: downloadListCSV }, '⬇ Descargar lista .csv'), ' y cárgala en el celular con “📋 Cargar lista”.')),
+    buttons: [{ label: 'Cerrar', value: true, cls: 'primary' }] });
+}
+function downloadListCSV() {
+  const q = v => '"' + String(v || '').replace(/"/g, '""') + '"';
+  const csv = 'Nombre,Grupo,Frase\n' + S.students.map(s => [q(s.name), s.group, q(s.phrase)].join(',')).join('\n') + '\n';
+  download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), 'Lista mechones 2027.csv');
+}
+async function applySharedList(scope, data) {
+  let items;
+  try { items = decodeList(data); } catch (e) { return toast('El enlace de la lista está incompleto o dañado. Pide que te lo reenvíen.', 5000); }
+  if (!items.length) return;
+  const byName = new Map(S.students.map(s => [norm(s.name), s]));
+  const nuevos = items.filter(it => !byName.has(norm(it.name))).length;
+  const gn = scope === 'all' ? 'all' : +scope.slice(1);
+  const label = gn === 'all' ? 'todos los grupos' : `el Grupo ${gn}`;
+  const ok = await modal({ title: 'Cargar lista de mechones', body: h('div', {},
+      h('p', {}, `Este enlace trae ${items.length} mechones de ${label}.`),
+      h('p', {}, nuevos === items.length ? 'Se agregarán todos a este teléfono.' : `${nuevos} son nuevos; los demás ya estaban (no se borran sus fotos).`)),
+    buttons: [{ label: 'Ahora no', value: false }, { label: 'Cargar lista', value: true, cls: 'primary' }] });
+  if (!ok) return;
+  for (const it of items) {
+    const ex = byName.get(norm(it.name));
+    if (ex) ex.group = it.group;
+    else { const st = { id: uid(), name: it.name, group: it.group, phrase: '', photo: null, photoY: 50 }; S.students.push(st); byName.set(norm(it.name), st); }
+  }
+  save(); await flushSave();
+  CAP.g = gn; try { localStorage.setItem('anuario.cap.g', String(gn)); } catch (e) {}
+  renderCapChips(); renderCapList();
+  toast(`Lista cargada: ${items.length} mechones (${nuevos} nuevos).`, 3500);
+}
+
 function downloadTemplate() {
   const csv = 'Nombre,Grupo,Frase\n"Camila Rojas Pérez",1,"Vine por los números, me quedo por la gente"\n"Matías Fuentes Soto",2,"Optimizando mi vida, un semestre a la vez"\n';
   download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), 'plantilla-mechones.csv');
@@ -1360,6 +1435,15 @@ try {
 const camInput = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
 const galInput = h('input', { type: 'file', accept: 'image/*', hidden: true });
 camInput.onchange = galInput.onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) onShot(f); };
+// Cargar lista en el teléfono: .csv (como en el editor) o respaldo .json
+const listInput = h('input', { type: 'file', accept: '.csv,.json,.txt,text/csv,application/json', hidden: true });
+listInput.onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  if (/\.json$/i.test(f.name) || f.type === 'application/json') await importBackup(f);
+  else await importCSV(f);
+  renderCapChips(); renderCapList();
+};
+document.body.append(listInput);
 
 const capGroups = () => CAP.g === 'all' ? S.groups : S.groups.filter(g => g.n === CAP.g);
 const capScope = () => { const gs = capGroups().map(g => g.n); return S.students.filter(s => gs.includes(s.group)); };
@@ -1400,6 +1484,7 @@ function renderCapture() {
     h('main', { class: 'cap-list', id: 'capList' }),
     h('footer', { class: 'cap-tools' },
       h('button', { class: 'cbtn primary block', onclick: addUnregistered }, '+ Agregar mechón no inscrito'),
+      h('button', { class: 'cbtn block', onclick: () => listInput.click() }, '📋 Cargar lista de mechones (.csv o respaldo .json)'),
       h('label', { class: 'cap-switch' },
         h('input', { type: 'checkbox', checked: CAP.auto, onchange: e => { CAP.auto = e.target.checked; try { localStorage.setItem('anuario.cap.auto', CAP.auto ? '1' : '0'); } catch (_) {} } }),
         h('span', {}, 'Descargar automáticamente cada foto al confirmar (como “Nombre Completo.jpg”)')),
@@ -1419,6 +1504,8 @@ function renderCapChips() {
     chip('Todos', CAP.g === 'all', () => setG('all')),
     S.groups.map(g => { const sts = S.students.filter(s => s.group === g.n); return chip(`Grupo ${g.n}`, CAP.g === g.n, () => setG(g.n), `${sts.filter(hasPhoto).length}/${sts.length}`); }),
     chip('Solo pendientes', CAP.onlyPending, () => { CAP.onlyPending = !CAP.onlyPending; renderCapChips(); renderCapList(); }, null, 'pend-toggle')].flat());
+  const on = box.querySelector('.cap-chip.on:not(.pend-toggle)');
+  if (on) box.scrollLeft = Math.max(0, on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2);
 }
 
 function renderCapList() {
@@ -1442,7 +1529,10 @@ function renderCapList() {
   };
   const pend = items.filter(s => !hasPhoto(s)), dn = items.filter(hasPhoto);
   list.replaceChildren(...[
-    !scope.length ? h('div', { class: 'cap-empty' }, 'No hay mechones en este grupo todavía. Importa el CSV en el computador o usa “+ Agregar mechón no inscrito”.')
+    !scope.length ? h('div', { class: 'cap-empty' },
+        h('p', { style: { margin: '0 0 12px' } }, S.students.length ? 'Este grupo aún no tiene mechones en este teléfono.' : 'Este teléfono todavía no tiene la lista de mechones.'),
+        h('p', { style: { margin: '0 0 14px', fontSize: '13.5px' } }, 'Abre el enlace de tu grupo que te envió el CEE, o carga el archivo de la lista:'),
+        h('button', { class: 'cbtn primary block', onclick: () => listInput.click() }, '📋 Cargar lista de mechones'))
       : !items.length ? h('div', { class: 'cap-empty' }, CAP.onlyPending && !q ? '🎉 ¡Todos tienen foto en este grupo!' : 'Sin resultados.')
       : [pend.length ? h('div', { class: 'cap-gh' }, `Pendientes (${pend.length})`) : null, pend.map(row),
          dn.length ? h('div', { class: 'cap-gh' }, `Foto lista (${dn.length})`) : null, dn.map(row)]].flat(Infinity).filter(Boolean));
@@ -1644,10 +1734,18 @@ window.addEventListener('drop', e => e.preventDefault());
     toast('Este navegador no permite guardar datos (¿modo incógnito?). Usa Exportar respaldo para no perder tu trabajo.', 8000);
   }
   if (!TABS.some(t => t.id === UI.tab)) UI.tab = 'portada';
-  const wantCapture = UI.tab === 'captura' || location.hash === '#captura';
+  const shared = location.hash.match(/^#captura=(all|g[1-6])\.([A-Za-z0-9_-]+)/);
+  const wantCapture = UI.tab === 'captura' || location.hash === '#captura' || !!shared;
   if (UI.tab === 'captura') UI.tab = 'mechones';
   renderTabs(); render(); paintHeaderLogo(); syncHeader();
-  if (wantCapture) enterCapture();
+  if (wantCapture) enterCapture(); // deja la dirección como #captura (sin la lista)
+  if (shared) applySharedList(shared[1], shared[2]);
+  window.addEventListener('hashchange', () => {
+    const m = location.hash.match(/^#captura=(all|g[1-6])\.([A-Za-z0-9_-]+)/);
+    if (!m) return;
+    document.querySelectorAll('.modal-ov').forEach(o => o.remove());
+    enterCapture(); applySharedList(m[1], m[2]);
+  });
 })();
 </script>
 </body>
